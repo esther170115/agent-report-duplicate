@@ -1,506 +1,725 @@
 import { useState } from 'react';
-import type { StorylineState, StorylineDataType, ChartGroup } from './types';
+import { Plus, Trash2, LayoutTemplate, BarChart2, Link as LinkIcon, Undo2, Redo2, Folder } from 'lucide-react';
+import type { StorylineState, StorylineDataType, ChartGroup, ChartCapability, TemplateGroup } from './types';
 import {
+  blankStoryline,
   buildStorylinePayload,
-  emptyNode,
   emptyTemplateGroup,
   emptyChartGroup,
-  joinMethodLabel,
-  JOIN_METHOD_OPTIONS,
+  CAPABILITY_OPTIONS,
+  AGGREGATION_OPTIONS,
+  REGION_OPTIONS,
   STORYLINE_TYPE_OPTIONS,
+  TAG_OPTIONS,
+  FILTER_FIELD_OPTIONS,
 } from './utils';
-import PayloadPanel from './PayloadPanel';
+import { submitChartConfig } from './api';
+import MultiSelect from './MultiSelect';
+import SubmitHistoryPanel from './SubmitHistoryPanel';
+import {
+  addSubmissionRecord,
+  clearSubmissionHistory,
+  deleteSubmissionRecord,
+  loadSubmissionHistory,
+  STORYLINE_SUBMIT_HISTORY_KEY,
+} from './submissionHistory';
 
 interface Props {
   state: StorylineState;
   setState: React.Dispatch<React.SetStateAction<StorylineState>>;
   toast: (msg: string) => void;
+  onSave: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
-export default function StorylineTab({ state, setState, toast }: Props) {
-  const [linkDrafts, setLinkDrafts] = useState<Record<number, string>>({});
-  const [joinMethodDrafts, setJoinMethodDrafts] = useState<Record<number, string>>({});
+export default function StorylineTab({ state, setState, toast, onSave, onUndo, onRedo, canUndo, canRedo }: Props) {
+  const [fieldDrafts, setFieldDrafts] = useState<Record<number, string>>({});
+  const [drillDrafts, setDrillDrafts] = useState<Record<number, string>>({});
+  const [isSaved, setIsSaved] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitHistory, setSubmitHistory] = useState(() => loadSubmissionHistory(STORYLINE_SUBMIT_HISTORY_KEY));
 
   const update = <K extends keyof StorylineState>(key: K, value: StorylineState[K]) => {
     setState((prev) => ({ ...prev, [key]: value }));
   };
 
-  const setScenario = (nodeId: number, value: string) => {
+  const updateTemplateGroup = (tgId: number, updater: (tg: TemplateGroup) => TemplateGroup) => {
     setState((prev) => ({
       ...prev,
-      nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, scenario: value } : n)),
+      templateGroups: prev.templateGroups.map((tg) => (tg.id === tgId ? updater(tg) : tg)),
     }));
   };
 
-  const addNode = () => {
-    setState((prev) => ({ ...prev, nodes: [...prev.nodes, emptyNode()] }));
+  const addTemplateGroup = () => {
+    setState((prev) => ({ ...prev, templateGroups: [...prev.templateGroups, emptyTemplateGroup()] }));
   };
 
-  const delNode = (nodeId: number) => {
-    setState((prev) => ({ ...prev, nodes: prev.nodes.filter((n) => n.id !== nodeId) }));
+  const delTemplateGroup = (tgId: number) => {
+    setState((prev) => ({ ...prev, templateGroups: prev.templateGroups.filter((tg) => tg.id !== tgId) }));
   };
 
-  const addTemplateGroup = (nodeId: number) => {
+  const setTemplateId = (tgId: number, value: string) => updateTemplateGroup(tgId, (tg) => ({ ...tg, templateId: value }));
+  const setBusinessScene = (tgId: number, value: string) => updateTemplateGroup(tgId, (tg) => ({ ...tg, businessScene: value }));
+  const setTemplateType = (tgId: number, value: StorylineDataType) => updateTemplateGroup(tgId, (tg) => ({ ...tg, type: value }));
+  const setTemplateAvailable = (tgId: number, value: boolean) => updateTemplateGroup(tgId, (tg) => ({ ...tg, available: value }));
+
+  const addFilter = () => {
+    setState((prev) => ({ ...prev, filters: [...prev.filters, FILTER_FIELD_OPTIONS[0]] }));
+  };
+  const setFilterAt = (idx: number, field: string) => {
     setState((prev) => ({
       ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId ? { ...n, templateGroups: [...n.templateGroups, emptyTemplateGroup()] } : n
-      ),
+      filters: prev.filters.map((f, i) => (i === idx ? field : f)),
     }));
   };
-
-  const delTemplateGroup = (nodeId: number, tgId: number) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId ? { ...n, templateGroups: n.templateGroups.filter((tg) => tg.id !== tgId) } : n
-      ),
-    }));
+  const delFilter = (idx: number) => {
+    setState((prev) => ({ ...prev, filters: prev.filters.filter((_, i) => i !== idx) }));
   };
 
-  const setTemplateId = (nodeId: number, tgId: number, value: string) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              templateGroups: n.templateGroups.map((tg) => (tg.id === tgId ? { ...tg, templateId: value } : tg)),
-            }
-          : n
-      ),
-    }));
-  };
-
-  const addChartGroup = (nodeId: number, tgId: number) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              templateGroups: n.templateGroups.map((tg) =>
-                tg.id === tgId ? { ...tg, chartGroups: [...tg.chartGroups, emptyChartGroup()] } : tg
-              ),
-            }
-          : n
-      ),
-    }));
-  };
-
-  const delChartGroup = (nodeId: number, tgId: number, groupId: number) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              templateGroups: n.templateGroups.map((tg) =>
-                tg.id === tgId ? { ...tg, chartGroups: tg.chartGroups.filter((g) => g.id !== groupId) } : tg
-              ),
-            }
-          : n
-      ),
-    }));
-  };
-
-  const updateChartGroup = (
-    nodeId: number,
-    tgId: number,
-    groupId: number,
-    updater: (g: ChartGroup) => ChartGroup
-  ) => {
-    setState((prev) => ({
-      ...prev,
-      nodes: prev.nodes.map((n) =>
-        n.id === nodeId
-          ? {
-              ...n,
-              templateGroups: n.templateGroups.map((tg) =>
-                tg.id === tgId
-                  ? { ...tg, chartGroups: tg.chartGroups.map((g) => (g.id === groupId ? updater(g) : g)) }
-                  : tg
-              ),
-            }
-          : n
-      ),
-    }));
-  };
-
-  const setChartId = (nodeId: number, tgId: number, groupId: number, value: string) => {
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, chartId: value }));
-  };
-
-  const addGroupQueryLink = (nodeId: number, tgId: number, groupId: number) => {
-    const val = (linkDrafts[groupId] || '').trim();
+  const addDrillDimension = (tgId: number) => {
+    const val = (drillDrafts[tgId] || '').trim();
     if (!val) return;
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, queryLinks: [...g.queryLinks, val] }));
-    setLinkDrafts((prev) => ({ ...prev, [groupId]: '' }));
+    updateTemplateGroup(tgId, (tg) => ({ ...tg, drillDimensions: [...tg.drillDimensions, val] }));
+    setDrillDrafts((prev) => ({ ...prev, [tgId]: '' }));
+  };
+  const delDrillDimension = (tgId: number, idx: number) => {
+    updateTemplateGroup(tgId, (tg) => ({ ...tg, drillDimensions: tg.drillDimensions.filter((_, i) => i !== idx) }));
   };
 
-  const delGroupQueryLink = (nodeId: number, tgId: number, groupId: number, idx: number) => {
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, queryLinks: g.queryLinks.filter((_, i) => i !== idx) }));
+  const setTemplateTags = (tgId: number, values: string[]) => {
+    updateTemplateGroup(tgId, (tg) => ({ ...tg, tags: values }));
   };
 
-  const addJoinMethod = (nodeId: number, tgId: number, groupId: number) => {
-    const val = joinMethodDrafts[groupId];
+  const addChartGroup = (tgId: number) => {
+    updateTemplateGroup(tgId, (tg) => ({ ...tg, chartGroups: [...tg.chartGroups, emptyChartGroup()] }));
+  };
+  const delChartGroup = (tgId: number, groupId: number) => {
+    updateTemplateGroup(tgId, (tg) => ({ ...tg, chartGroups: tg.chartGroups.filter((g) => g.id !== groupId) }));
+  };
+  const updateChartGroup = (tgId: number, groupId: number, updater: (g: ChartGroup) => ChartGroup) => {
+    updateTemplateGroup(tgId, (tg) => ({
+      ...tg,
+      chartGroups: tg.chartGroups.map((g) => (g.id === groupId ? updater(g) : g)),
+    }));
+  };
+
+  const setChartId = (tgId: number, groupId: number, value: string) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, chartId: value }));
+  };
+
+  const addFieldListItem = (tgId: number, groupId: number) => {
+    const val = (fieldDrafts[groupId] || '').trim();
     if (!val) return;
-    updateChartGroup(nodeId, tgId, groupId, (g) =>
-      g.joinMethods.includes(val) ? g : { ...g, joinMethods: [...g.joinMethods, val] }
-    );
-    setJoinMethodDrafts((prev) => ({ ...prev, [groupId]: '' }));
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, fieldList: [...g.fieldList, val] }));
+    setFieldDrafts((prev) => ({ ...prev, [groupId]: '' }));
+  };
+  const delFieldListItem = (tgId: number, groupId: number, idx: number) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, fieldList: g.fieldList.filter((_, i) => i !== idx) }));
   };
 
-  const delJoinMethod = (nodeId: number, tgId: number, groupId: number, idx: number) => {
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, joinMethods: g.joinMethods.filter((_, i) => i !== idx) }));
+  const addQueryLink = (tgId: number, groupId: number) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, queryLinks: [...g.queryLinks, ''] }));
+  };
+  const delQueryLink = (tgId: number, groupId: number, idx: number) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, queryLinks: g.queryLinks.filter((_, i) => i !== idx) }));
+  };
+  const setQueryLink = (tgId: number, groupId: number, idx: number, value: string) => {
+    updateChartGroup(tgId, groupId, (g) => ({
+      ...g,
+      queryLinks: g.queryLinks.map((l, i) => (i === idx ? value : l)),
+    }));
+  };
+  const setAggregationMethods = (tgId: number, groupId: number, values: string[]) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, aggregationMethods: values }));
+  };
+  const setAggregationOtherText = (tgId: number, groupId: number, value: string) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, aggregationOtherText: value }));
   };
 
-  const setDrillDimension = (nodeId: number, tgId: number, groupId: number, value: string) => {
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, drillDimension: value }));
+  const setCapability = (tgId: number, groupId: number, cap: ChartCapability) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, capabilities: [cap] }));
   };
 
-  const setChartType = (nodeId: number, tgId: number, groupId: number, value: StorylineDataType) => {
-    updateChartGroup(nodeId, tgId, groupId, (g) => ({ ...g, type: value }));
+  const clearCapabilities = (tgId: number, groupId: number) => {
+    updateChartGroup(tgId, groupId, (g) => ({ ...g, capabilities: [] }));
   };
 
-  const submit = () => {
+  const handleSave = () => {
+    onSave();
+    setIsSaved(true);
+    setTimeout(() => setIsSaved(false), 2000);
+  };
+
+  const submit = async () => {
     if (!state.topic) {
-      toast('⚠️ 请填写文件夹名称');
+      toast('⚠️ 请填写报告名称');
       return;
     }
-    if (!state.nodes.length) {
-      toast('⚠️ 请至少添加一个归因节点');
+    if (!state.templateGroups.length) {
+      toast('⚠️ 请至少添加一个 Template ID');
       return;
     }
-    toast('✅ 图表配置已提交，Agent 下钻归因任务启动中…');
+    setSubmitting(true);
+    const payload = buildStorylinePayload(state);
+    const result = await submitChartConfig(payload);
+    setSubmitting(false);
+    const status = result.ok ? 'ok' : result.offline ? 'offline' : 'error';
+    setSubmitHistory(
+      addSubmissionRecord(STORYLINE_SUBMIT_HISTORY_KEY, {
+        label: state.topic,
+        owner: '',
+        meta: `${state.templateGroups.length} 个 Template`,
+        status,
+        error: result.error,
+        payload,
+      })
+    );
+    if (result.ok) {
+      toast('✅ 图表配置已提交给后端，Agent 任务启动中…');
+    } else if (result.offline) {
+      toast('✅ 配置已生成（后端未配置）');
+    } else {
+      toast('⚠️ 提交失败：' + result.error);
+    }
   };
 
   const reset = () => {
     if (!confirm('确认重置所有图表配置？')) return;
-    setState({
-      topic: '',
-      analyst: '',
-      background: '',
-      nodes: [],
-    });
+    setState(blankStoryline());
   };
 
-  const payload = buildStorylinePayload(state);
-
   return (
-    <div className="tab-panel active">
-      <div className="page-head">
-        <div className="page-head-row">
-          <div>
-            <div className="page-head-title">图表配置</div>
-          </div>
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-50/50">
+      {/* Editor Toolbar */}
+      <div className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="p-1.5 rounded-md hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            title="Undo"
+          >
+            <Undo2 size={18} />
+          </button>
+          <button
+            onClick={onRedo}
+            disabled={!canRedo}
+            className="p-1.5 rounded-md hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            title="Redo"
+          >
+            <Redo2 size={18} />
+          </button>
         </div>
-      </div>
-
-      {/* 基础信息 */}
-      <div className="section-label">基础信息</div>
-      <div className="card">
-        <div className="card-head">
-          <div className="card-icon-wrap" style={{ background: '#EFF6FF' }}>
-            📁
-          </div>
-          <div className="card-head-text">
-            <div className="card-head-title">文件夹</div>
-          </div>
-        </div>
-        <div className="card-body">
-          <div className="field">
-            <div className="field-label">
-              文件夹名称 <span className="req">*</span>
-            </div>
-            <input
-              type="text"
-              placeholder="例：本周 Revenue下滑归因分析"
-              value={state.topic}
-              onChange={(e) => update('topic', e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <div className="field-label">
-              Owner <span className="req">*</span>
-            </div>
-            <input
-              type="text"
-              placeholder="姓名"
-              value={state.analyst}
-              onChange={(e) => update('analyst', e.target.value)}
-            />
-          </div>
-          <div className="field" style={{ marginTop: 14, marginBottom: 0 }}>
-            <div className="field-label">
-              背景描述 <span className="req">*</span>
-            </div>
-            <textarea
-              rows={3}
-              placeholder="描述当前业务背景、问题现象、分析触发原因……"
-              value={state.background}
-              onChange={(e) => update('background', e.target.value)}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* 图表配置 */}
-      <div className="section-label" style={{ marginTop: 20 }}>
-        图表配置
-      </div>
-      <div className="card">
-        <div className="card-head">
-          <div className="card-icon-wrap" style={{ background: '#F5F3FF' }}>
-            🧩
-          </div>
-          <div className="card-head-text">
-            <div className="card-head-title">图表配置</div>
-          </div>
-          <div className="card-head-actions">
-            <span style={{ fontSize: 12, color: 'var(--c-text-4)' }}>共 {state.nodes.length} 个节点</span>
-          </div>
-        </div>
-        <div className="card-body tight">
-          <div className="node-list">
-            {state.nodes.map((n, i) => (
-              <div className="node" key={n.id}>
-                <div className="node-head">
-                  <div className="node-idx">{i + 1}</div>
-                  <input
-                    className="node-name"
-                    type="text"
-                    placeholder="如：Template ID + NAAP Gaming | Daily Revenue & YOY"
-                    value={n.scenario}
-                    onChange={(e) => setScenario(n.id, e.target.value)}
-                  />
-                  <button className="node-del" onClick={() => delNode(n.id)}>
-                    <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                      <path d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M1 7h22M8 7V4h8v3"></path>
-                    </svg>
-                  </button>
-                </div>
-                <div className="node-body" style={{ display: 'block', padding: '16px 18px' }}>
-                  <div className="field" style={{ margin: 0 }}>
-                    <div className="field-label">
-                      Template ID <span className="hint">一个图表配置下可有多个 Template ID</span>{' '}
-                      <span className="req">*</span>
-                    </div>
-                    {n.templateGroups.map((tg) => (
-                      <div
-                        key={tg.id}
-                        style={{
-                          border: '1px solid var(--c-border)',
-                          borderRadius: 'var(--r-md)',
-                          background: 'var(--c-surface-2)',
-                          padding: 14,
-                          marginBottom: 10,
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-                          <span className="id-bar-label" style={{ flexShrink: 0 }}>
-                            Template ID
-                          </span>
-                          <input
-                            type="text"
-                            placeholder="motz7cum6ntsj6"
-                            value={tg.templateId}
-                            onChange={(e) => setTemplateId(n.id, tg.id, e.target.value)}
-                            style={{ flex: 1 }}
-                          />
-                          <button
-                            className="icon-btn danger"
-                            onClick={() => delTemplateGroup(n.id, tg.id)}
-                            title="删除"
-                          >
-                            <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                              <path d="M6 18L18 6M6 6l12 12"></path>
-                            </svg>
-                          </button>
-                        </div>
-                        <div className="field-label" style={{ marginBottom: 8 }}>
-                          Chart ID{' '}
-                          <span className="hint">
-                            一个Template ID下可有多个Chart ID，拼数方式/下钻Dimension/Type 属于每个 Chart ID
-                          </span>
-                        </div>
-                        {tg.chartGroups.map((g) => (
-                          <div
-                            key={g.id}
-                            style={{
-                              border: '1px solid var(--c-border)',
-                              borderRadius: 'var(--r)',
-                              background: 'var(--c-surface)',
-                              padding: 12,
-                              marginBottom: 8,
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
-                              <span className="id-bar-label" style={{ flexShrink: 0 }}>
-                                Chart ID
-                              </span>
-                              <input
-                                type="text"
-                                placeholder="GBSrev"
-                                value={g.chartId}
-                                onChange={(e) => setChartId(n.id, tg.id, g.id, e.target.value)}
-                                style={{ flex: 1 }}
-                              />
-                              <button
-                                className="icon-btn danger"
-                                onClick={() => delChartGroup(n.id, tg.id, g.id)}
-                                title="删除"
-                              >
-                                <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                                  <path d="M6 18L18 6M6 6l12 12"></path>
-                                </svg>
-                              </button>
-                            </div>
-
-                            <div className="field-label" style={{ marginBottom: 6, fontSize: 11.5 }}>
-                              Query Link
-                            </div>
-                            <div className="tags-wrap">
-                              {g.queryLinks.map((l, li) => (
-                                <span className="tag" title={l} key={li}>
-                                  <span className="tag-text">{l.length > 40 ? l.slice(0, 38) + '…' : l}</span>
-                                  <button className="tag-x" onClick={() => delGroupQueryLink(n.id, tg.id, g.id, li)}>
-                                    ×
-                                  </button>
-                                </span>
-                              ))}
-                            </div>
-                            <div className="tag-input-row">
-                              <input
-                                type="url"
-                                placeholder="粘贴Query Links, 例：By Quarter , Month , Week"
-                                value={linkDrafts[g.id] || ''}
-                                onChange={(e) => setLinkDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    addGroupQueryLink(n.id, tg.id, g.id);
-                                    e.preventDefault();
-                                  }
-                                }}
-                              />
-                              <button
-                                className="btn btn-secondary btn-xs"
-                                onClick={() => addGroupQueryLink(n.id, tg.id, g.id)}
-                              >
-                                + 添加
-                              </button>
-                            </div>
-
-                            <div className="field-label" style={{ marginTop: 10, marginBottom: 6, fontSize: 11.5 }}>
-                              拼数方式
-                            </div>
-                            <div className="tags-wrap">
-                              {g.joinMethods.map((jm, ji) => (
-                                <span className="tag" title={jm} key={ji}>
-                                  <span className="tag-text">{joinMethodLabel(jm)}</span>
-                                  <button className="tag-x" onClick={() => delJoinMethod(n.id, tg.id, g.id, ji)}>
-                                    ×
-                                  </button>
-                                </span>
-                              ))}
-                            </div>
-                            <div className="tag-input-row">
-                              <select
-                                value={joinMethodDrafts[g.id] || ''}
-                                onChange={(e) => setJoinMethodDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))}
-                              >
-                                <option value="">请选择…</option>
-                                {JOIN_METHOD_OPTIONS.map((o) => (
-                                  <option value={o.value} key={o.value}>
-                                    {o.label}
-                                  </option>
-                                ))}
-                              </select>
-                              <button
-                                className="btn btn-secondary btn-xs"
-                                onClick={() => addJoinMethod(n.id, tg.id, g.id)}
-                              >
-                                + 添加
-                              </button>
-                            </div>
-
-                            <div className="field-label" style={{ marginTop: 10, marginBottom: 6, fontSize: 11.5 }}>
-                              下钻Dimension <span className="opt">可选</span>
-                            </div>
-                            <textarea
-                              rows={2}
-                              style={{ fontSize: 12.5 }}
-                              placeholder="说明该 Chart ID 依据哪些维度下钻，如：NAAP Lever L1、Industry 4.0 Level 1…"
-                              value={g.drillDimension}
-                              onChange={(e) => setDrillDimension(n.id, tg.id, g.id, e.target.value)}
-                            />
-
-                            <div
-                              className="field-label"
-                              style={{ marginTop: 10, marginBottom: 6, fontSize: 11.5 }}
-                            >
-                              Type <span className="hint">支持 Public / Personal</span>
-                            </div>
-                            <select
-                              value={g.type}
-                              onChange={(e) => setChartType(n.id, tg.id, g.id, e.target.value as StorylineDataType)}
-                            >
-                              {STORYLINE_TYPE_OPTIONS.map((o) => (
-                                <option value={o.value} key={o.value}>
-                                  {o.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                        <button className="btn btn-secondary btn-xs" onClick={() => addChartGroup(n.id, tg.id)}>
-                          + 添加 Chart ID
-                        </button>
-                      </div>
-                    ))}
-                    <button className="btn btn-secondary btn-xs" onClick={() => addTemplateGroup(n.id)}>
-                      + 添加 Template ID
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-          <button className="add-row" onClick={addNode}>
-            <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5">
-              <path d="M12 5v14M5 12h14"></path>
-            </svg>
-            添加
+        <div>
+          <button
+            onClick={handleSave}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-1.5 rounded-md shadow-sm font-medium transition-all text-sm w-24 flex justify-center"
+          >
+            {isSaved ? 'Saved!' : 'Save'}
           </button>
         </div>
       </div>
 
-      {/* Payload */}
-      <div className="section-label" style={{ marginTop: 20 }}>
-        Agent Payload
-      </div>
-      <PayloadPanel
-        label="Chart Config"
-        meta={`${state.nodes.length} 节点`}
-        payload={payload}
-        onCopy={() => toast('✅ 已复制到剪贴板')}
-      />
+      {/* Editor Content */}
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="max-w-4xl mx-auto space-y-6 pb-20">
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
+            {/* Folder Header */}
+            <div className="bg-slate-100 border-b border-slate-200 px-5 py-4 flex items-center justify-between rounded-t-xl">
+              <div className="flex-1 max-w-sm flex items-center gap-3">
+                <div className="bg-indigo-200 text-indigo-800 p-1.5 rounded flex-shrink-0">
+                  <Folder className="w-5 h-5" />
+                </div>
+                <div className="flex-1 flex items-center gap-2 relative">
+                  <span className="text-sm font-medium text-slate-600 whitespace-nowrap">图表名称</span>
+                  <input
+                    type="text"
+                    placeholder="例：本周 Revenue下滑归因分析"
+                    value={state.topic}
+                    onChange={(e) => update('topic', e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-shadow font-medium"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-2 pl-4">
+                <button
+                  onClick={addTemplateGroup}
+                  className="text-slate-700 hover:text-indigo-700 bg-white border border-slate-300 hover:border-indigo-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors flex items-center gap-1 shadow-sm"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Add Template
+                </button>
+              </div>
+            </div>
 
-      <div className="footer-bar" style={{ border: 'none', paddingTop: 16 }}>
-        <button className="btn btn-ghost btn-sm" onClick={reset}>
-          <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-            <path d="M3 12a9 9 0 109-9M3 3v5h5"></path>
-          </svg>
-          重置
-        </button>
-        <button className="btn btn-primary" onClick={submit}>
-          <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
-            <path d="M5 12l5 5L20 7"></path>
-          </svg>
-          提交图表配置给 Agent
-        </button>
-        <div className="autosave">
-          <div className="autosave-dot"></div>自动保存中
+            {/* Folder Configuration */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-white grid gap-4 grid-cols-1 md:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">数据范围 (Data Range)</label>
+                <MultiSelect
+                  options={REGION_OPTIONS}
+                  selected={state.regions}
+                  onChange={(v) => update('regions', v)}
+                  placeholder="Select data ranges..."
+                  className="z-20"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">时间周期 (Time Cycle)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={state.timeStart}
+                    onChange={(e) => update('timeStart', e.target.value)}
+                    className="flex-1 min-w-0 bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                  />
+                  <span className="text-xs text-slate-400 shrink-0">至</span>
+                  <input
+                    type="date"
+                    value={state.timeEnd}
+                    min={state.timeStart || undefined}
+                    onChange={(e) => update('timeEnd', e.target.value)}
+                    className="flex-1 min-w-0 bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                  />
+                </div>
+              </div>
+              <div className="md:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-500">
+                    Filter (全局过滤，作为 where 条件应用到 folder 内所有 Query)
+                  </label>
+                  <button
+                    onClick={addFilter}
+                    className="text-slate-600 hover:text-indigo-600 bg-white border border-slate-200 hover:border-indigo-200 px-2 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1 shadow-sm"
+                  >
+                    <Plus className="w-3 h-3" />
+                    添加 Filter
+                  </button>
+                </div>
+                {state.filters.length === 0 ? (
+                  <p className="text-[11px] text-slate-400 italic pl-1">
+                    未设置全局 Filter。添加 Group / Team Name 作为过滤维度，folder 内所有 Query 都会应用。
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {state.filters.map((f, fi) => (
+                      <div key={fi} className="flex items-center gap-2 relative group">
+                        <select
+                          value={f}
+                          onChange={(e) => setFilterAt(fi, e.target.value)}
+                          className="w-56 bg-white border border-slate-300 rounded-md px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                        >
+                          {FILTER_FIELD_OPTIONS.map((o) => (
+                            <option value={o} key={o}>
+                              {o}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={() => delFilter(fi)}
+                          className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-1"
+                          title="删除 Filter"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-500 mb-1">背景描述 (Background Description)</label>
+                <textarea
+                  value={state.background}
+                  onChange={(e) => update('background', e.target.value)}
+                  placeholder="示例：folder内图表在什么背景下分析什么业务问题，为agent提供知识"
+                  className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent min-h-[60px]"
+                />
+              </div>
+            </div>
+
+            {/* Templates Area */}
+            <div className="p-5 space-y-5">
+              {state.templateGroups.length === 0 ? (
+                <div className="text-center py-6 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+                  <p className="text-sm text-slate-500">No templates yet.</p>
+                </div>
+              ) : (
+                state.templateGroups.map((tg) => (
+                  <div
+                    key={tg.id}
+                    id={`chart-template-${tg.id}`}
+                    className="border border-slate-200 rounded-lg overflow-visible relative bg-white scroll-mt-4"
+                  >
+                    {/* Template Header */}
+                    <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex items-center justify-between rounded-t-lg">
+                      <div className="flex-1 max-w-sm flex items-center gap-3">
+                        <div className="bg-purple-100 text-purple-700 p-1.5 rounded flex-shrink-0">
+                          <LayoutTemplate className="w-4 h-4" />
+                        </div>
+                        <div className="flex-1 flex items-center gap-2 relative">
+                          <span className="text-sm font-medium text-slate-500 whitespace-nowrap">Template ID</span>
+                          <input
+                            type="text"
+                            placeholder="motz7cum6ntsj6"
+                            value={tg.templateId}
+                            onChange={(e) => setTemplateId(tg.id, e.target.value)}
+                            className="w-full bg-white border border-slate-300 rounded-md px-3 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent transition-shadow"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 pl-4">
+                        {!tg.available && (
+                          <span className="text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded whitespace-nowrap">
+                            不可用
+                          </span>
+                        )}
+                        <button
+                          onClick={() => addChartGroup(tg.id)}
+                          className="text-slate-600 hover:text-purple-600 bg-white border border-slate-200 hover:border-purple-200 px-2.5 py-1 rounded-md text-xs font-medium transition-colors flex items-center gap-1 shadow-sm"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Add Chart
+                        </button>
+                        <button
+                          onClick={() => delTemplateGroup(tg.id)}
+                          className="text-slate-400 hover:text-red-600 hover:bg-red-50 p-1.5 rounded-md transition-colors"
+                          title="Remove Template"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Template Configuration */}
+                    <div className="px-4 py-3 border-b border-slate-200 bg-white grid gap-4 grid-cols-1 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-500 mb-1">业务场景 (Business Scene)</label>
+                        <input
+                          type="text"
+                          placeholder="如：GBS-1 Team Revenue 和 YOY"
+                          value={tg.businessScene}
+                          onChange={(e) => setBusinessScene(tg.id, e.target.value)}
+                          className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-500 mb-1">Type (类型)</label>
+                        <select
+                          value={tg.type}
+                          onChange={(e) => setTemplateType(tg.id, e.target.value as StorylineDataType)}
+                          className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                        >
+                          {STORYLINE_TYPE_OPTIONS.map((o) => (
+                            <option value={o.value} key={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-500 mb-1">是否可用 (Availability)</label>
+                        <select
+                          value={tg.available ? 'available' : 'unavailable'}
+                          onChange={(e) => setTemplateAvailable(tg.id, e.target.value === 'available')}
+                          className={`w-full bg-white border rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent ${
+                            tg.available ? 'border-slate-300 text-slate-700' : 'border-amber-300 text-amber-700 bg-amber-50'
+                          }`}
+                        >
+                          <option value="available">可用</option>
+                          <option value="unavailable">不可用</option>
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-500 mb-1">下钻Dimension (键盘Enter来添加)</label>
+                        <div className="flex flex-wrap gap-1.5 mb-1.5">
+                          {tg.drillDimensions.map((d, di) => (
+                            <span
+                              key={di}
+                              className="bg-purple-50 text-purple-700 px-2 py-0.5 rounded text-xs flex items-center gap-1"
+                            >
+                              {d}
+                              <button onClick={() => delDrillDimension(tg.id, di)} className="hover:text-red-600">
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            placeholder="如：NAAP Lever L1"
+                            value={drillDrafts[tg.id] || ''}
+                            onChange={(e) => setDrillDrafts((prev) => ({ ...prev, [tg.id]: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                addDrillDimension(tg.id);
+                                e.preventDefault();
+                              }
+                            }}
+                            className="flex-1 bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                          />
+                          <button
+                            onClick={() => addDrillDimension(tg.id)}
+                            className="text-slate-600 hover:text-purple-600 bg-white border border-slate-200 hover:border-purple-200 px-3 py-1 rounded-md text-xs font-medium transition-colors shadow-sm"
+                          >
+                            + 添加
+                          </button>
+                        </div>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-medium text-slate-500 mb-1">标签 (Tags)</label>
+                        <MultiSelect
+                          options={TAG_OPTIONS}
+                          selected={tg.tags}
+                          onChange={(v) => setTemplateTags(tg.id, v)}
+                          placeholder="Select tags..."
+                        />
+                      </div>
+                    </div>
+
+                    {/* Charts Area */}
+                    <div className="p-4 space-y-4 bg-slate-50/30 rounded-b-lg">
+                      {tg.chartGroups.length === 0 ? (
+                        <div className="text-center py-4 border border-dashed border-slate-200 rounded-lg bg-white">
+                          <p className="text-xs text-slate-500">No charts in this template.</p>
+                        </div>
+                      ) : (
+                        tg.chartGroups.map((g) => (
+                          <div key={g.id} className="border border-slate-200 rounded-lg overflow-visible relative bg-white">
+                            {/* Chart Header */}
+                            <div className="bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-between rounded-t-lg">
+                              <div className="flex-1 max-w-sm flex items-center gap-3">
+                                <div className="bg-sky-100 text-sky-700 p-1 rounded flex-shrink-0">
+                                  <BarChart2 className="w-3.5 h-3.5" />
+                                </div>
+                                <div className="flex-1 flex items-center gap-2">
+                                  <span className="text-xs font-medium text-slate-500 whitespace-nowrap">Chart ID</span>
+                                  <input
+                                    type="text"
+                                    placeholder="GBSrev"
+                                    value={g.chartId}
+                                    onChange={(e) => setChartId(tg.id, g.id, e.target.value)}
+                                    className="w-full bg-white border border-slate-300 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent transition-shadow"
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 pl-4">
+                                <button
+                                  onClick={() => addQueryLink(tg.id, g.id)}
+                                  className="text-slate-600 hover:text-sky-600 bg-white border border-slate-200 hover:border-sky-200 px-2 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1 shadow-sm"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  Add AC query
+                                </button>
+                                <button
+                                  onClick={() => delChartGroup(tg.id, g.id)}
+                                  className="text-slate-400 hover:text-red-600 hover:bg-red-50 p-1 rounded transition-colors"
+                                  title="Remove Chart"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Links Area */}
+                            <div className="p-3 space-y-2 bg-white">
+                              {g.queryLinks.length === 0 ? (
+                                <p className="text-[11px] text-slate-400 italic pl-1">No query links added yet.</p>
+                              ) : (
+                                g.queryLinks.map((link, li) => (
+                                  <div key={li} className="flex items-center gap-2 relative group">
+                                    <div className="text-slate-400">
+                                      <LinkIcon className="w-3 h-3" />
+                                    </div>
+                                    <input
+                                      type="text"
+                                      placeholder="https://... (Query Link)"
+                                      value={link}
+                                      onChange={(e) => setQueryLink(tg.id, g.id, li, e.target.value)}
+                                      className="flex-1 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-slate-300 focus:border-slate-400 transition-shadow"
+                                    />
+                                    <button
+                                      onClick={() => delQueryLink(tg.id, g.id, li)}
+                                      className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-1"
+                                      title="Remove Link"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ))
+                              )}
+                            </div>
+
+                            {/* Chart Configuration */}
+                            <div className="p-3 bg-slate-50 border-t border-slate-200 space-y-4 rounded-b-lg">
+                              <div>
+                                <label className="flex items-center gap-2 cursor-pointer w-fit">
+                                  <input
+                                    type="checkbox"
+                                    checked={g.showAggregation}
+                                    onChange={() => updateChartGroup(tg.id, g.id, (cg) => ({ ...cg, showAggregation: !cg.showAggregation }))}
+                                    className="text-sky-600 focus:ring-sky-500 border-slate-300 rounded"
+                                  />
+                                  <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded">是否拼数</span>
+                                </label>
+                                {g.showAggregation && (
+                                  <div className="mt-2">
+                                    <label className="block text-[11px] font-medium text-slate-500 mb-1">拼数方式 (Data Aggregation)</label>
+                                    <div className="space-y-2">
+                                      <MultiSelect
+                                        options={AGGREGATION_OPTIONS}
+                                        selected={g.aggregationMethods}
+                                        onChange={(v) => setAggregationMethods(tg.id, g.id, v)}
+                                        placeholder="Select aggregation methods..."
+                                      />
+                                      {g.aggregationMethods.includes('其他') && (
+                                        <input
+                                          type="text"
+                                          value={g.aggregationOtherText}
+                                          onChange={(e) => setAggregationOtherText(tg.id, g.id, e.target.value)}
+                                          placeholder="请填写具体其他方式…"
+                                          className="w-full bg-white border border-slate-300 rounded px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent mt-2"
+                                        />
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div>
+                                <label className="flex items-center gap-2 cursor-pointer w-fit">
+                                  <input
+                                    type="checkbox"
+                                    checked={g.showAnalysis}
+                                    onChange={() => updateChartGroup(tg.id, g.id, (cg) => ({ ...cg, showAnalysis: !cg.showAnalysis }))}
+                                    className="text-sky-600 focus:ring-sky-500 border-slate-300 rounded"
+                                  />
+                                  <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded">是否分析</span>
+                                </label>
+                                {g.showAnalysis && (
+                                  <div className="mt-2">
+                                    <div className="flex flex-wrap gap-4">
+                                      {CAPABILITY_OPTIONS.map((o) => (
+                                        <label key={o.value} className="flex items-center gap-1.5 cursor-pointer">
+                                          <input
+                                            type="radio"
+                                            name={`capability-${tg.id}-${g.id}`}
+                                            checked={g.capabilities.includes(o.value)}
+                                            onChange={() => setCapability(tg.id, g.id, o.value)}
+                                            className="text-sky-600 focus:ring-sky-500 border-slate-300"
+                                          />
+                                          <span className="text-[11px] text-slate-700">{o.label}</span>
+                                        </label>
+                                      ))}
+                                      {g.capabilities.length > 0 && (
+                                        <button
+                                          onClick={() => clearCapabilities(tg.id, g.id)}
+                                          className="text-[10px] text-slate-400 hover:text-slate-600 underline ml-2"
+                                        >
+                                          清除
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <div>
+                                <label className="flex items-center gap-2 cursor-pointer w-fit">
+                                  <input
+                                    type="checkbox"
+                                    checked={g.showFieldList}
+                                    onChange={() => updateChartGroup(tg.id, g.id, (cg) => ({ ...cg, showFieldList: !cg.showFieldList }))}
+                                    className="text-sky-600 focus:ring-sky-500 border-slate-300 rounded"
+                                  />
+                                  <span className="text-[11px] font-medium text-slate-500 bg-slate-100 px-2 py-1 rounded">是否字段</span>
+                                </label>
+                                {g.showFieldList && (
+                                  <div className="mt-2">
+                                    <label className="block text-[11px] font-medium text-slate-500 mb-1">指标字段 (field_list)</label>
+                                    <div className="flex flex-wrap gap-1.5 mb-1.5">
+                                      {g.fieldList.map((f, fi) => (
+                                        <span
+                                          key={fi}
+                                          className="bg-sky-50 text-sky-700 px-2 py-0.5 rounded text-xs flex items-center gap-1"
+                                        >
+                                          {f}
+                                          <button onClick={() => delFieldListItem(tg.id, g.id, fi)} className="hover:text-red-600">
+                                            ×
+                                          </button>
+                                        </span>
+                                      ))}
+                                    </div>
+                                    <div className="flex gap-2">
+                                      <input
+                                        type="text"
+                                        placeholder="如：Stat Date"
+                                        value={fieldDrafts[g.id] || ''}
+                                        onChange={(e) => setFieldDrafts((prev) => ({ ...prev, [g.id]: e.target.value }))}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            addFieldListItem(tg.id, g.id);
+                                            e.preventDefault();
+                                          }
+                                        }}
+                                        className="flex-1 bg-white border border-slate-300 rounded px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-sky-500 focus:border-transparent"
+                                      />
+                                      <button
+                                        onClick={() => addFieldListItem(tg.id, g.id)}
+                                        className="text-slate-600 hover:text-sky-600 bg-white border border-slate-200 hover:border-sky-200 px-3 py-1 rounded text-xs font-medium transition-colors shadow-sm"
+                                      >
+                                        + 添加
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <SubmitHistoryPanel
+            records={submitHistory}
+            onCopy={(json) => {
+              navigator.clipboard.writeText(json).then(() => toast('✅ 已复制到剪贴板'));
+            }}
+            onDelete={(id) => {
+              setSubmitHistory(deleteSubmissionRecord(STORYLINE_SUBMIT_HISTORY_KEY, id));
+              toast('✅ 已删除该提交记录');
+            }}
+            onClear={() => {
+              if (!confirm('确认清空全部提交记录？此操作不可撤销。')) return;
+              setSubmitHistory(clearSubmissionHistory(STORYLINE_SUBMIT_HISTORY_KEY));
+              toast('✅ 已清空提交记录');
+            }}
+          />
+
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              onClick={reset}
+              className="text-slate-600 hover:text-slate-800 bg-white border border-slate-300 px-4 py-2 rounded-md text-sm font-medium transition-colors"
+            >
+              重置
+            </button>
+            <button
+              onClick={submit}
+              disabled={submitting}
+              className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-2 rounded-md shadow-sm font-medium transition-all text-sm"
+            >
+              {submitting ? '提交中…' : '提交图表配置给 Agent'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

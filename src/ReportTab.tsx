@@ -1,58 +1,85 @@
-import { useEffect, useState } from 'react';
-import type { ReportState, ReportTemplate } from './types';
-import { buildReportPayload, normalizeReport, CYCLE_OPTIONS, CHART_TYPE_OPTIONS } from './utils';
-import PayloadPanel from './PayloadPanel';
+import { useState } from 'react';
+import { Undo2, Redo2, Folder, LayoutTemplate, Plus, Trash2 } from 'lucide-react';
+import type { ReportState } from './types';
+import { buildReportPayload, CYCLE_OPTIONS, CHART_TYPE_OPTIONS } from './utils';
+import { submitReportConfig } from './api';
+import SubmitHistoryPanel from './SubmitHistoryPanel';
+import {
+  addSubmissionRecord,
+  clearSubmissionHistory,
+  deleteSubmissionRecord,
+  loadSubmissionHistory,
+  REPORT_SUBMIT_HISTORY_KEY,
+} from './submissionHistory';
 
 interface Props {
   state: ReportState;
   setState: React.Dispatch<React.SetStateAction<ReportState>>;
   toast: (msg: string) => void;
+  onSave: () => void;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
-const TEMPLATES_KEY = 'reportTemplates';
+export default function ReportTab({ state, setState, toast, onSave, onUndo, onRedo, canUndo, canRedo }: Props) {
+  const [submitting, setSubmitting] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+  const [submitHistory, setSubmitHistory] = useState(() => loadSubmissionHistory(REPORT_SUBMIT_HISTORY_KEY));
 
-function loadTemplates(): ReportTemplate[] {
-  try {
-    return JSON.parse(localStorage.getItem(TEMPLATES_KEY) || '[]');
-  } catch {
-    return [];
-  }
-}
-
-function saveTemplates(arr: ReportTemplate[]) {
-  localStorage.setItem(TEMPLATES_KEY, JSON.stringify(arr));
-}
-
-export default function ReportTab({ state, setState, toast }: Props) {
-  const [templates, setTemplates] = useState<ReportTemplate[]>([]);
-  const [selectedTplId, setSelectedTplId] = useState('');
-  const [templateIdDraft, setTemplateIdDraft] = useState('');
-
-  useEffect(() => {
-    setTemplates(loadTemplates());
-  }, []);
+  const handleSave = () => {
+    onSave();
+    setIsSaved(true);
+    setTimeout(() => setIsSaved(false), 2000);
+  };
 
   const update = <K extends keyof ReportState>(key: K, value: ReportState[K]) => {
     setState((prev) => ({ ...prev, [key]: value }));
   };
 
   const addTemplateId = () => {
-    const val = templateIdDraft.trim();
-    if (!val) return;
-    setState((prev) => ({ ...prev, templateIds: [...prev.templateIds, val] }));
-    setTemplateIdDraft('');
+    setState((prev) => ({ ...prev, templateIds: [...prev.templateIds, ''] }));
+  };
+
+  const setTemplateId = (idx: number, value: string) => {
+    setState((prev) => ({
+      ...prev,
+      templateIds: prev.templateIds.map((t, i) => (i === idx ? value : t)),
+    }));
   };
 
   const delTemplateId = (idx: number) => {
     setState((prev) => ({ ...prev, templateIds: prev.templateIds.filter((_, i) => i !== idx) }));
   };
 
-  const submit = () => {
+  const submit = async () => {
     if (!state.name) {
       toast('⚠️ 请填写报告名称');
       return;
     }
-    toast('✅ 配置已提交，报告生成中…');
+    setSubmitting(true);
+    const reportPayload = buildReportPayload(state);
+    const result = await submitReportConfig(reportPayload);
+    setSubmitting(false);
+    const status = result.ok ? 'ok' : result.offline ? 'offline' : 'error';
+    setSubmitHistory(
+      addSubmissionRecord(REPORT_SUBMIT_HISTORY_KEY, {
+        label: state.name,
+        owner: '',
+        meta: `${state.cycle} · ${state.chartType}`,
+        status,
+        error: result.error,
+        payload: reportPayload,
+      })
+    );
+    if (result.ok) {
+      toast('✅ 报告取数配置已提交给后端，报告生成中…');
+    } else if (result.offline) {
+      toast('✅ 配置已生成（后端未配置，可复制 Agent Payload 使用）');
+    } else {
+      toast('⚠️ 提交失败：' + result.error);
+    }
   };
 
   const reset = () => {
@@ -60,313 +87,182 @@ export default function ReportTab({ state, setState, toast }: Props) {
     setState((prev) => ({
       ...prev,
       name: '',
-      cycle: 'W',
-      chartType: 'wuhuaro',
+      cycle: '',
+      chartType: '',
       description: '',
       templateIds: [],
-      owner: '',
-      ownerEmail: '',
-      ownerDept: '',
     }));
   };
-
-  const saveTemplate = () => {
-    const name = state.templateName.trim();
-    if (!name) {
-      toast('⚠️ 请填写当前配置名称');
-      return;
-    }
-    const arr = loadTemplates();
-    let idx = selectedTplId ? arr.findIndex((t) => t.id === selectedTplId) : -1;
-    if (idx < 0) idx = arr.findIndex((t) => t.name === name);
-    const item: ReportTemplate = {
-      id: idx >= 0 ? arr[idx].id : String(Date.now()),
-      name,
-      updated_at: new Date().toLocaleString(),
-      state,
-    };
-    if (idx >= 0) arr[idx] = item;
-    else arr.unshift(item);
-    saveTemplates(arr);
-    setTemplates(arr);
-    setSelectedTplId(item.id);
-    toast('✅ 已保存配置：' + name);
-  };
-
-  const newTemplate = () => {
-    const ok = !state.name || confirm('新增配置会清空当前页面，确认继续？');
-    if (!ok) return;
-    setState((prev) => ({
-      ...prev,
-      templateName: '',
-      name: '',
-      cycle: 'W',
-      description: '',
-      templateIds: [],
-      owner: '',
-      ownerEmail: '',
-      ownerDept: '',
-    }));
-    setSelectedTplId('');
-    toast('✅ 已新增空白报表配置');
-  };
-
-  const loadTemplate = (id: string) => {
-    if (!id) return;
-    const item = templates.find((t) => t.id === id);
-    if (!item) {
-      toast('⚠️ 未找到历史配置');
-      return;
-    }
-    setState(normalizeReport(item.state));
-    setSelectedTplId(id);
-    toast('✅ 已载入历史配置：' + item.name);
-  };
-
-  const editTemplate = () => {
-    if (!selectedTplId) {
-      toast('⚠️ 请先选择一个历史配置');
-      return;
-    }
-    saveTemplate();
-    toast('✅ 历史配置已更新');
-  };
-
-  const payload = buildReportPayload(state);
 
   return (
-    <div className="tab-panel active">
-      <div className="page-head">
-        <div className="page-head-row">
-          <div>
-            <div className="page-head-title">报告取数配置</div>
-          </div>
+    <div className="flex-1 flex flex-col h-full overflow-hidden bg-slate-50/50">
+      {/* Editor Toolbar */}
+      <div className="h-14 bg-white border-b border-slate-200 flex items-center justify-between px-6 shadow-sm shrink-0">
+        <div className="flex items-center gap-2">
+          <button
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="p-1.5 rounded-md hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            title="Undo"
+          >
+            <Undo2 size={18} />
+          </button>
+          <button
+            onClick={onRedo}
+            disabled={!canRedo}
+            className="p-1.5 rounded-md hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+            title="Redo"
+          >
+            <Redo2 size={18} />
+          </button>
+        </div>
+        <div>
+          <button
+            onClick={handleSave}
+            className="bg-indigo-600 hover:bg-indigo-700 text-white px-5 py-1.5 rounded-md shadow-sm font-medium transition-all text-sm w-24 flex justify-center"
+          >
+            {isSaved ? 'Saved!' : 'Save'}
+          </button>
         </div>
       </div>
 
-      {/* 报告信息 */}
-      <div className="section-label">报告信息</div>
-      <div className="card">
-        <div className="card-head">
-          <div className="card-icon-wrap" style={{ background: '#FFFBEB' }}>
-            📋
-          </div>
-          <div className="card-head-text">
-            <div className="card-head-title">基础设置</div>
-          </div>
-        </div>
-        <div className="card-body">
-          <div className="field" style={{ margin: 0, marginBottom: 16 }}>
-            <div className="field-label">
-              报告名称 <span className="req">*</span>
-            </div>
-            <input
-              type="text"
-              placeholder="NAAP Weekly Report"
-              value={state.name}
-              onChange={(e) => update('name', e.target.value)}
-            />
-          </div>
-          <div className="field" style={{ margin: 0, marginBottom: 16 }}>
-            <div className="field-label">
-              报告描述 <span className="opt">可选</span>
-            </div>
-            <textarea
-              placeholder="例：CNOB分析报告给XX周会使用"
-              value={state.description}
-              onChange={(e) => update('description', e.target.value)}
-            />
-          </div>
-          <div className="grid-2" style={{ margin: 0 }}>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                汇报周期 <span className="req">*</span>
+      {/* Editor Content */}
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="max-w-4xl mx-auto space-y-6 pb-20">
+          <div className="bg-white rounded-xl shadow-sm border border-slate-200 overflow-visible">
+            {/* Folder Header */}
+            <div className="bg-slate-100 border-b border-slate-200 px-5 py-4 flex items-center justify-between rounded-t-xl">
+              <div className="flex-1 flex items-center gap-3">
+                <div className="bg-indigo-200 text-indigo-800 p-1.5 rounded flex-shrink-0">
+                  <Folder className="w-5 h-5" />
+                </div>
+                <div className="flex-1 flex items-center gap-2 relative">
+                  <span className="text-sm font-medium text-slate-600 whitespace-nowrap">报告名称</span>
+                  <input
+                    type="text"
+                    placeholder="NAAP Weekly Report"
+                    value={state.name}
+                    onChange={(e) => update('name', e.target.value)}
+                    className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-shadow font-medium"
+                  />
+                </div>
               </div>
-              <select value={state.cycle} onChange={(e) => update('cycle', e.target.value as ReportState['cycle'])}>
-                {CYCLE_OPTIONS.map((o) => (
-                  <option value={o.value} key={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
             </div>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                图表类型 <span className="req">*</span>
-              </div>
-              <select
-                value={state.chartType}
-                onChange={(e) => update('chartType', e.target.value as ReportState['chartType'])}
-              >
-                {CHART_TYPE_OPTIONS.map((o) => (
-                  <option value={o.value} key={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="grid-2" style={{ margin: '16px 0 0' }}>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                Template ID <span className="req">*</span> <span className="hint">支持添加多个 Template ID</span>
-              </div>
-              <div className="tags-wrap">
-                {state.templateIds.map((t, i) => (
-                  <span className="tag" title={t} key={i}>
-                    <span className="tag-text">{t}</span>
-                    <button className="tag-x" onClick={() => delTemplateId(i)}>
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="tag-input-row">
-                <input
-                  type="text"
-                  placeholder="motz7cum6ntsj6"
-                  value={templateIdDraft}
-                  onChange={(e) => setTemplateIdDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      addTemplateId();
-                      e.preventDefault();
-                    }
-                  }}
+
+            {/* Configuration */}
+            <div className="px-5 py-4 border-b border-slate-200 bg-white grid gap-4 grid-cols-1 md:grid-cols-2">
+              <div className="md:col-span-2">
+                <label className="block text-xs font-medium text-slate-500 mb-1">报告描述</label>
+                <textarea
+                  placeholder="例：CNOB分析报告给XX周会使用"
+                  value={state.description}
+                  onChange={(e) => update('description', e.target.value)}
+                  className="w-full bg-white border border-slate-300 rounded-md px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent min-h-[60px]"
                 />
-                <button className="btn btn-secondary btn-xs" onClick={addTemplateId}>
-                  + 添加
-                </button>
               </div>
-            </div>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                Owner <span className="req">*</span>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">汇报周期</label>
+                <select
+                  value={state.cycle}
+                  onChange={(e) => update('cycle', e.target.value as ReportState['cycle'])}
+                  className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                >
+                  <option value="">请选择…</option>
+                  {CYCLE_OPTIONS.map((o) => (
+                    <option value={o.value} key={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <input
-                type="text"
-                placeholder="负责人姓名"
-                value={state.owner}
-                onChange={(e) => update('owner', e.target.value)}
-              />
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">图表类型</label>
+                <select
+                  value={state.chartType}
+                  onChange={(e) => update('chartType', e.target.value as ReportState['chartType'])}
+                  className="w-full bg-white border border-slate-300 rounded-md px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent"
+                >
+                  <option value="">请选择…</option>
+                  {CHART_TYPE_OPTIONS.map((o) => (
+                    <option value={o.value} key={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-slate-500">Template ID (支持添加多个)</label>
+                  <button
+                    onClick={addTemplateId}
+                    className="text-slate-600 hover:text-indigo-600 bg-white border border-slate-200 hover:border-indigo-200 px-2 py-1 rounded text-xs font-medium transition-colors flex items-center gap-1 shadow-sm"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Template ID
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {state.templateIds.length === 0 ? (
+                    <p className="text-[11px] text-slate-400 italic pl-1">No template IDs added yet.</p>
+                  ) : (
+                    state.templateIds.map((t, i) => (
+                      <div key={i} className="flex items-center gap-2 relative group">
+                        <div className="text-slate-400">
+                          <LayoutTemplate className="w-3 h-3" />
+                        </div>
+                        <input
+                          type="text"
+                          placeholder="motz7cum6ntsj6"
+                          value={t}
+                          onChange={(e) => setTemplateId(i, e.target.value)}
+                          className="flex-1 bg-white border border-slate-200 rounded px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-slate-300 focus:border-slate-400 transition-shadow"
+                        />
+                        <button
+                          onClick={() => delTemplateId(i)}
+                          className="text-slate-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all p-1"
+                          title="Remove Template ID"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
-          <div className="grid-2" style={{ margin: '16px 0 0' }}>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                Owner Email <span className="opt">可选</span>
-              </div>
-              <input
-                type="text"
-                placeholder="owner@example.com"
-                value={state.ownerEmail}
-                onChange={(e) => update('ownerEmail', e.target.value)}
-              />
-            </div>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">
-                Owner Department <span className="opt">可选</span>
-              </div>
-              <input
-                type="text"
-                placeholder="例：商业规划组"
-                value={state.ownerDept}
-                onChange={(e) => update('ownerDept', e.target.value)}
-              />
-            </div>
-          </div>
-        </div>
-      </div>
 
-      {/* 模版流程 */}
-      <div className="section-label" style={{ marginTop: 20 }}>
-        模版流程
-      </div>
-      <div className="card">
-        <div className="card-head">
-          <div className="card-icon-wrap" style={{ background: '#EFF6FF' }}>
-            🏵️
-          </div>
-          <div className="card-head-text">
-            <div className="card-head-title">报表模版配置管理</div>
-          </div>
-        </div>
-        <div className="card-body">
-          <div className="grid-2" style={{ margin: 0 }}>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">历史配置 / 报表模版</div>
-              <select value={selectedTplId} onChange={(e) => loadTemplate(e.target.value)}>
-                <option value="">{templates.length ? '选择历史配置…' : '暂无历史配置'}</option>
-                {templates.map((t) => (
-                  <option value={t.id} key={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field" style={{ margin: 0 }}>
-              <div className="field-label">当前配置名称</div>
-              <input
-                type="text"
-                placeholder="例：NAAP Weekly Report"
-                value={state.templateName}
-                onChange={(e) => update('templateName', e.target.value)}
-              />
-            </div>
-          </div>
-          <div className="footer-bar" style={{ padding: '14px 0 0', marginTop: 14 }}>
-            <button className="btn btn-primary btn-sm" onClick={saveTemplate}>
-              <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path d="M5 13l4 4L19 7"></path>
-              </svg>
-              保存配置
-            </button>
-            <button className="btn btn-secondary btn-sm" onClick={newTemplate}>
-              <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path d="M12 5v14M5 12h14"></path>
-              </svg>
-              新增其他报表配置
-            </button>
-            <button className="btn btn-warning btn-sm" onClick={editTemplate}>
-              <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-                <path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
-              </svg>
-              更改历史配置
-            </button>
-            <div className="autosave">
-              <div className="autosave-dot"></div>
-              {templates.length} 个历史配置
-            </div>
-          </div>
-        </div>
-      </div>
+          <SubmitHistoryPanel
+            records={submitHistory}
+            onCopy={(json) => {
+              navigator.clipboard.writeText(json).then(() => toast('✅ 已复制到剪贴板'));
+            }}
+            onDelete={(id) => {
+              setSubmitHistory(deleteSubmissionRecord(REPORT_SUBMIT_HISTORY_KEY, id));
+              toast('✅ 已删除该提交记录');
+            }}
+            onClear={() => {
+              if (!confirm('确认清空全部提交记录？此操作不可撤销。')) return;
+              setSubmitHistory(clearSubmissionHistory(REPORT_SUBMIT_HISTORY_KEY));
+              toast('✅ 已清空提交记录');
+            }}
+          />
 
-      {/* Payload */}
-      <div className="section-label" style={{ marginTop: 20 }}>
-        Agent Payload
-      </div>
-      <PayloadPanel
-        label="Weekly Report Config"
-        meta={state.name || '未命名报告'}
-        payload={payload}
-        onCopy={() => toast('✅ 已复制到剪贴板')}
-      />
-
-      <div className="footer-bar" style={{ border: 'none', paddingTop: 16 }}>
-        <button className="btn btn-ghost btn-sm" onClick={reset}>
-          <svg width="12" height="12" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
-            <path d="M3 12a9 9 0 109-9M3 3v5h5"></path>
-          </svg>
-          重置
-        </button>
-        <button className="btn btn-success" onClick={submit}>
-          <svg width="13" height="13" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.2">
-            <path d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path>
-          </svg>
-          提交报告取数配置给Agent
-        </button>
-        <div className="autosave">
-          <div className="autosave-dot"></div>自动保存中
+          <div className="flex items-center gap-3 pt-2">
+            <button
+              onClick={reset}
+              className="text-slate-600 hover:text-slate-800 bg-white border border-slate-300 px-4 py-2 rounded-md text-sm font-medium transition-colors"
+            >
+              重置
+            </button>
+            <button
+              onClick={submit}
+              disabled={submitting}
+              className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-5 py-2 rounded-md shadow-sm font-medium transition-all text-sm"
+            >
+              {submitting ? '提交中…' : '提交报告取数配置给Agent'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
